@@ -47,8 +47,32 @@ void CommandBuffer::checkpoint_with_signal(Ts &&... ts)
 	device->managers.breadcrumbs.checkpoint_with_signal<T>(breadcrumbs, std::forward<Ts>(ts)...);
 }
 
+void CommandBuffer::debug_tag(const char *tag)
+{
+	if (!granite_submit_trace || !tag || tag == debug_last_tag)
+		return;
+	if (debug_last_tag && strcmp(tag, debug_last_tag) == 0)
+		return;
+	debug_last_tag = tag;
+	const size_t n = strlen(tag);
+	if (debug_tags_len + n + 2 >= sizeof(debug_tags))
+	{
+		if (debug_tags_len + 4 < sizeof(debug_tags) && debug_tags[debug_tags_len - 1] != '.')
+		{
+			memcpy(debug_tags + debug_tags_len, "...", 4);
+			debug_tags_len += 3;
+		}
+		return;
+	}
+	if (debug_tags_len)
+		debug_tags[debug_tags_len++] = ',';
+	memcpy(debug_tags + debug_tags_len, tag, n + 1);
+	debug_tags_len += n;
+}
+
 void CommandBuffer::checkpoint(const char *tag)
 {
+	debug_tag(tag);
 	checkpoint<CheckpointString>(tag);
 }
 
@@ -3637,6 +3661,7 @@ void CommandBuffer::flush_descriptor_sets()
 
 void CommandBuffer::draw(uint32_t vertex_count, uint32_t instance_count, uint32_t first_vertex, uint32_t first_instance)
 {
+	debug_draws++;
 	VK_ASSERT(!is_compute);
 	if (flush_render_state(true) != VK_NULL_HANDLE)
 	{
@@ -3809,6 +3834,7 @@ void CommandBuffer::draw_indexed_indirect(const Vulkan::Buffer &buffer,
 
 void CommandBuffer::dispatch_indirect(const Buffer &buffer, VkDeviceSize offset)
 {
+	debug_indirect_dispatches++;
 	VK_ASSERT(is_compute);
 	if (flush_compute_state(true) != VK_NULL_HANDLE)
 	{
@@ -3910,6 +3936,7 @@ void CommandBuffer::execute_indirect_commands(
 
 void CommandBuffer::dispatch(uint32_t groups_x, uint32_t groups_y, uint32_t groups_z)
 {
+	debug_dispatches++;
 	VK_ASSERT(is_compute);
 	if (flush_compute_state(true) != VK_NULL_HANDLE)
 	{
@@ -4481,6 +4508,15 @@ void CommandBuffer::insert_label(const char *name, const float *color)
 
 void CommandBuffer::begin_region(const char *name, const float *color)
 {
+	if (granite_submit_trace)
+	{
+		// Labels are often snprintf'd into a stack buffer: copy, don't keep the pointer.
+		debug_last_tag = nullptr;
+		char tmp[48];
+		snprintf(tmp, sizeof(tmp), "%s", name);
+		debug_tag(tmp);
+		debug_last_tag = nullptr;
+	}
 	if (!device->ext.supports_debug_utils || !vkCmdBeginDebugUtilsLabelEXT)
 		return;
 

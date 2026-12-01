@@ -285,6 +285,11 @@ class Device;
 class CommandBuffer : public Util::IntrusivePtrEnabled<CommandBuffer, CommandBufferDeleter, HandleCounter>
 {
 public:
+	// PS4 port (AI-assisted): submit tracing for GPU-hang hunting (Device::submit, granite_submit_trace).
+	void debug_tag(const char *tag);
+	const char *get_debug_tags() const { return debug_tags; }
+	unsigned debug_dispatches = 0, debug_indirect_dispatches = 0, debug_draws = 0;
+
 	friend struct CommandBufferDeleter;
 	enum class Type
 	{
@@ -874,6 +879,9 @@ private:
 	VkCommandBuffer cmd;
 	Type type;
 	BufferMarkerHandle breadcrumbs;
+	char debug_tags[480] = {};
+	unsigned debug_tags_len = 0;
+	const char *debug_last_tag = nullptr;
 
 	const Framebuffer *framebuffer = nullptr;
 	const RenderPass *actual_render_pass = nullptr;

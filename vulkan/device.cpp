@@ -1245,9 +1245,41 @@ void Device::request_staging_block_nolock(BufferBlock &block, VkDeviceSize size)
 	request_block(*this, block, size, managers.staging, frame().staging_blocks);
 }
 
+bool granite_submit_trace = false;
+
 void Device::submit(CommandBufferHandle &cmd, Fence *fence, unsigned semaphore_count, Semaphore *semaphores)
 {
 	cmd->end_debug_channel();
+
+	if (granite_submit_trace)
+	{
+		static unsigned long long s_trace_id = 0;
+		const unsigned long long id = ++s_trace_id;
+		fprintf(stderr, "[pgs-sync] #%llu type=%d dispatches=%u indirect=%u draws=%u tags=%s\n", id,
+		        int(cmd->get_command_buffer_type()), cmd->debug_dispatches, cmd->debug_indirect_dispatches,
+		        cmd->debug_draws, cmd->get_debug_tags()[0] ? cmd->get_debug_tags() : "-");
+		fflush(stderr);
+		Fence local;
+		Fence *f = fence ? fence : &local;
+		{
+			LOCK();
+			submit_nolock(std::move(cmd), f, semaphore_count, semaphores);
+		}
+		if (*f)
+		{
+			if (!(*f)->wait_timeout(3000000000ull))
+			{
+				fprintf(stderr, "[pgs-sync] #%llu STUCK: not finished after 3 s (the GPU is still on it or hung)\n", id);
+				fflush(stderr);
+				(*f)->wait();
+			}
+			fprintf(stderr, "[pgs-sync] #%llu done\n", id);
+		}
+		else
+			fprintf(stderr, "[pgs-sync] #%llu no fence to wait on\n", id);
+		fflush(stderr);
+		return;
+	}
 
 	LOCK();
 	submit_nolock(std::move(cmd), fence, semaphore_count, semaphores);

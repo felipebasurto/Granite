@@ -75,6 +75,8 @@ struct TaskGroup;
 
 namespace Vulkan
 {
+// PS4 port (AI-assisted): when true, every submission is flushed alone, waited for and logged to stderr.
+extern bool granite_submit_trace;
 enum class SwapchainRenderPass
 {
 	ColorOnly,
