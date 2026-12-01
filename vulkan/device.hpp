@@ -306,6 +306,17 @@ public:
 	void submit_empty(CommandBuffer::Type type,
 	                  Fence *fence = nullptr,
 	                  SemaphoreHolder *semaphore = nullptr);
+	// Signal two external semaphores in one vkQueueSubmit2.
+	void submit_empty(CommandBuffer::Type type,
+	                  Fence *fence,
+	                  SemaphoreHolder *semaphore,
+	                  SemaphoreHolder *semaphore2);
+
+	// Host time spent inside PerFrame::begin()'s fence wait. consume clears the counter.
+	uint64_t get_accumulated_fence_wait_ns() const;
+	uint64_t consume_fence_wait_ns();
+	// Actual VkSubmitInfo2 batches submitted via vkQueueSubmit2.
+	uint64_t get_accumulated_queue_submits() const;
 	// Mark that there have been work submitted in this frame context outside our control
 	// that accesses resources Vulkan::Device owns.
 	void submit_external(CommandBuffer::Type type);
@@ -756,7 +767,8 @@ private:
 	                  SemaphoreHolder *external_semaphore = nullptr,
 	                  unsigned semaphore_count = 0,
 	                  Semaphore *semaphore = nullptr,
-	                  int profiled_iteration = -1);
+	                  int profiled_iteration = -1,
+	                  SemaphoreHolder *extra_external_semaphore = nullptr);
 
 	PerFrame &frame()
 	{
@@ -808,13 +820,15 @@ private:
 	void submit_empty_inner(QueueIndices type, InternalFence *fence,
 	                        SemaphoreHolder *external_semaphore,
 	                        unsigned semaphore_count,
-	                        Semaphore *semaphore);
+	                        Semaphore *semaphore,
+	                        SemaphoreHolder *extra_external_semaphore = nullptr);
 
 	void collect_wait_semaphores(QueueData &data, Helper::WaitSemaphores &semaphores);
 	void emit_queue_signals(Helper::BatchComposer &composer,
 	                        SemaphoreHolder *external_semaphore,
 	                        VkSemaphore sem, uint64_t timeline, InternalFence *fence,
-	                        unsigned semaphore_count, Semaphore *semaphores);
+	                        unsigned semaphore_count, Semaphore *semaphores,
+	                        SemaphoreHolder *extra_external_semaphore = nullptr);
 	void emit_implicit_sync_to_queues(QueueIndices physical_type);
 	VkResult submit_batches(Helper::BatchComposer &composer, VkQueue queue, VkFence fence,
 	                        int profiling_iteration = -1);
@@ -863,7 +877,8 @@ private:
 	void submit_nolock(CommandBufferHandle cmd, Fence *fence,
 	                   unsigned semaphore_count, Semaphore *semaphore);
 	void submit_empty_nolock(QueueIndices physical_type, Fence *fence,
-	                         SemaphoreHolder *semaphore, int profiling_iteration);
+	                         SemaphoreHolder *semaphore, int profiling_iteration,
+	                         SemaphoreHolder *extra_semaphore = nullptr);
 	void add_wait_semaphore_nolock(QueueIndices type, Semaphore semaphore,
 	                               VkPipelineStageFlags2 stages, bool flush);
 
@@ -944,6 +959,9 @@ private:
 	                           VkImage image, VkImageTiling tiling, VkImageUsageFlags usage);
 
 	void promote_read_write_caches_to_read_only();
+
+	std::atomic<uint64_t> accumulated_fence_wait_ns{0};
+	std::atomic<uint64_t> accumulated_queue_submits{0};
 };
 
 // A fairly complex helper used for async queue readbacks.

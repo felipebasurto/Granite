@@ -1442,13 +1442,38 @@ void Device::submit_empty(CommandBuffer::Type type, Fence *fence, SemaphoreHolde
 	submit_empty_nolock(get_physical_queue_type(type), fence, semaphore, -1);
 }
 
+void Device::submit_empty(CommandBuffer::Type type, Fence *fence,
+                          SemaphoreHolder *semaphore, SemaphoreHolder *semaphore2)
+{
+	VK_ASSERT(!semaphore || !semaphore->is_proxy_timeline());
+	VK_ASSERT(!semaphore2 || !semaphore2->is_proxy_timeline());
+	LOCK();
+	submit_empty_nolock(get_physical_queue_type(type), fence, semaphore, -1, semaphore2);
+}
+
+uint64_t Device::get_accumulated_fence_wait_ns() const
+{
+	return accumulated_fence_wait_ns.load(std::memory_order_relaxed);
+}
+
+uint64_t Device::consume_fence_wait_ns()
+{
+	return accumulated_fence_wait_ns.exchange(0, std::memory_order_relaxed);
+}
+
+uint64_t Device::get_accumulated_queue_submits() const
+{
+	return accumulated_queue_submits.load(std::memory_order_relaxed);
+}
+
 void Device::submit_empty_nolock(QueueIndices physical_type, Fence *fence,
-                                 SemaphoreHolder *semaphore, int profiling_iteration)
+                                 SemaphoreHolder *semaphore, int profiling_iteration,
+                                 SemaphoreHolder *extra_semaphore)
 {
 	InternalFence signalled_fence = {};
 
 	submit_queue(physical_type, fence ? &signalled_fence : nullptr, semaphore,
-	             0, nullptr, profiling_iteration);
+	             0, nullptr, profiling_iteration, extra_semaphore);
 
 	if (fence)
 	{
@@ -1461,7 +1486,8 @@ void Device::submit_empty_nolock(QueueIndices physical_type, Fence *fence,
 
 void Device::submit_empty_inner(QueueIndices physical_type, InternalFence *fence,
                                 SemaphoreHolder *external_semaphore,
-                                unsigned semaphore_count, Semaphore *semaphores)
+                                unsigned semaphore_count, Semaphore *semaphores,
+                                SemaphoreHolder *extra_external_semaphore)
 {
 	auto &data = queue_data[physical_type];
 	VkSemaphore timeline_semaphore = data.timeline_semaphore;
@@ -1484,7 +1510,7 @@ void Device::submit_empty_inner(QueueIndices physical_type, InternalFence *fence
 
 	emit_queue_signals(composer, external_semaphore,
 	                   timeline_semaphore, timeline_value,
-	                   fence, semaphore_count, semaphores);
+	                   fence, semaphore_count, semaphores, extra_external_semaphore);
 
 	VkFence cleared_fence = fence && !ext.vk12_features.timelineSemaphore ?
 	                        managers.fence.request_cleared_fence() :
@@ -1731,18 +1757,27 @@ void Device::emit_implicit_sync_to_queues(QueueIndices physical_type)
 void Device::emit_queue_signals(Helper::BatchComposer &composer,
                                 SemaphoreHolder *external_semaphore,
                                 VkSemaphore sem, uint64_t timeline, InternalFence *fence,
-                                unsigned semaphore_count, Semaphore *semaphores)
+                                unsigned semaphore_count, Semaphore *semaphores,
+                                SemaphoreHolder *extra_external_semaphore)
 {
-	if (external_semaphore)
-	{
-		VK_ASSERT(!external_semaphore->is_signalled());
-		VK_ASSERT(!external_semaphore->is_proxy_timeline());
-		VK_ASSERT(external_semaphore->get_semaphore());
-		external_semaphore->signal_external();
-		composer.add_signal_semaphore(external_semaphore->get_semaphore(),
+	auto signal_external = [&](SemaphoreHolder *external) {
+		if (!external)
+			return;
+		VK_ASSERT(!external->is_signalled());
+		VK_ASSERT(!external->is_proxy_timeline());
+		VK_ASSERT(external->get_semaphore());
+		external->signal_external();
+		composer.add_signal_semaphore(external->get_semaphore(),
 		                              VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-		                              external_semaphore->get_semaphore_type() == VK_SEMAPHORE_TYPE_TIMELINE ?
-		                              external_semaphore->get_timeline_value() : 0);
+		                              external->get_semaphore_type() == VK_SEMAPHORE_TYPE_TIMELINE ?
+		                              external->get_timeline_value() : 0);
+	};
+
+	if (external_semaphore || extra_external_semaphore)
+	{
+		// Both signals stay in this batch, so one vkQueueSubmit2 covers them.
+		signal_external(external_semaphore);
+		signal_external(extra_external_semaphore);
 
 		// Make sure we observe that the external semaphore is signalled before fences are signalled.
 		composer.begin_batch();
@@ -1788,6 +1823,7 @@ void Device::emit_queue_signals(Helper::BatchComposer &composer,
 
 VkResult Device::queue_submit(VkQueue queue, uint32_t count, const VkSubmitInfo2 *submits, VkFence fence)
 {
+	accumulated_queue_submits.fetch_add(count, std::memory_order_relaxed);
 	return table->vkQueueSubmit2(queue, count, submits, fence);
 }
 
@@ -1809,7 +1845,8 @@ VkResult Device::submit_batches(Helper::BatchComposer &composer, VkQueue queue, 
 
 void Device::submit_queue(QueueIndices physical_type, InternalFence *fence,
                           SemaphoreHolder *external_semaphore,
-                          unsigned semaphore_count, Semaphore *semaphores, int profiling_iteration)
+                          unsigned semaphore_count, Semaphore *semaphores, int profiling_iteration,
+                          SemaphoreHolder *extra_external_semaphore)
 {
 	auto &data = queue_data[physical_type];
 	Util::for_each_bit(data.has_incoming_queue_dependencies, [&](unsigned bits) {
@@ -1822,8 +1859,10 @@ void Device::submit_queue(QueueIndices physical_type, InternalFence *fence,
 
 	if (submissions.empty())
 	{
-		if (fence || semaphore_count || external_semaphore || data.implicit_sync_to_queues || !data.wait_semaphores.empty())
-			submit_empty_inner(physical_type, fence, external_semaphore, semaphore_count, semaphores);
+		if (fence || semaphore_count || external_semaphore || extra_external_semaphore ||
+		    data.implicit_sync_to_queues || !data.wait_semaphores.empty())
+			submit_empty_inner(physical_type, fence, external_semaphore, semaphore_count, semaphores,
+			                   extra_external_semaphore);
 		return;
 	}
 
@@ -1912,7 +1951,7 @@ void Device::submit_queue(QueueIndices physical_type, InternalFence *fence,
 	frame().consumed_semaphores.clear();
 
 	emit_queue_signals(composer, external_semaphore, timeline_semaphore, timeline_value,
-	                   fence, semaphore_count, semaphores);
+	                   fence, semaphore_count, semaphores, extra_external_semaphore);
 
 	auto start_ts = write_calibrated_timestamp_nolock();
 	auto result = submit_batches(composer, queue, cleared_fence, profiling_iteration);
@@ -2995,7 +3034,14 @@ void Device::PerFrame::begin()
 	if (!in_destructor)
 		wait_fence_ts = device.write_calibrated_timestamp_nolock();
 
+	const int64_t fence_wait_begin = Util::get_current_time_nsecs();
 	wait(UINT64_MAX);
+	const int64_t fence_wait_end = Util::get_current_time_nsecs();
+	if (fence_wait_end > fence_wait_begin)
+	{
+		device.accumulated_fence_wait_ns.fetch_add(uint64_t(fence_wait_end - fence_wait_begin),
+		                                           std::memory_order_relaxed);
+	}
 
 	if (!in_destructor)
 	{
