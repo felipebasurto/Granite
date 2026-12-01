@@ -1823,6 +1823,11 @@ void Device::emit_queue_signals(Helper::BatchComposer &composer,
 
 VkResult Device::queue_submit(VkQueue queue, uint32_t count, const VkSubmitInfo2 *submits, VkFence fence)
 {
+#if defined(__x86_64__) || defined(_M_X64)
+	// Drain CPU write-combining buffers (staging, UBOs, descriptor buffer) before exposing
+	// work to the GPU command processor.
+	__builtin_ia32_sfence();
+#endif
 	accumulated_queue_submits.fetch_add(count, std::memory_order_relaxed);
 	return table->vkQueueSubmit2(queue, count, submits, fence);
 }
