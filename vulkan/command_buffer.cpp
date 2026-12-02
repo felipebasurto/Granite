@@ -1226,6 +1226,7 @@ Pipeline CommandBuffer::build_compute_pipeline(Device *device, const DeferredPip
 
 	if (vr != VK_SUCCESS || compute_pipeline == VK_NULL_HANDLE)
 	{
+		device->note_pipeline_compile_failure();
 		if (vr < 0)
 			LOGE("Failed to create compute pipeline!\n");
 		return {};
@@ -1639,6 +1640,7 @@ Pipeline CommandBuffer::build_graphics_pipeline(Device *device, const DeferredPi
 
 	if (res != VK_SUCCESS || pipeline == VK_NULL_HANDLE)
 	{
+		device->note_pipeline_compile_failure();
 		if (res < 0)
 			LOGE("Failed to create graphics pipeline!\n");
 		return {};

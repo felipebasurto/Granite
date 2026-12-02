@@ -317,6 +317,19 @@ public:
 	uint64_t consume_fence_wait_ns();
 	// Actual VkSubmitInfo2 batches submitted via vkQueueSubmit2.
 	uint64_t get_accumulated_queue_submits() const;
+	// Rare-path counters used for machine-readable renderer diagnostics.
+	void note_pipeline_compile_failure()
+	{
+		accumulated_pipeline_compile_failures.fetch_add(1, std::memory_order_relaxed);
+	}
+	uint64_t get_accumulated_pipeline_compile_failures() const
+	{
+		return accumulated_pipeline_compile_failures.load(std::memory_order_relaxed);
+	}
+	uint64_t get_accumulated_queue_submit_failures() const
+	{
+		return accumulated_queue_submit_failures.load(std::memory_order_relaxed);
+	}
 	// Mark that there have been work submitted in this frame context outside our control
 	// that accesses resources Vulkan::Device owns.
 	void submit_external(CommandBuffer::Type type);
@@ -962,6 +975,8 @@ private:
 
 	std::atomic<uint64_t> accumulated_fence_wait_ns{0};
 	std::atomic<uint64_t> accumulated_queue_submits{0};
+	std::atomic<uint64_t> accumulated_pipeline_compile_failures{0};
+	std::atomic<uint64_t> accumulated_queue_submit_failures{0};
 };
 
 // A fairly complex helper used for async queue readbacks.

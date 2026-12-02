@@ -1526,7 +1526,10 @@ void Device::submit_empty_inner(QueueIndices physical_type, InternalFence *fence
 	emit_implicit_sync_to_queues(physical_type);
 
 	if (result != VK_SUCCESS)
+	{
+		accumulated_queue_submit_failures.fetch_add(1, std::memory_order_relaxed);
 		LOGE("vkQueueSubmit2 failed (code: %d).\n", int(result));
+	}
 
 	if (result == VK_ERROR_DEVICE_LOST)
 		managers.breadcrumbs.notify_device_hung();
@@ -1964,7 +1967,10 @@ void Device::submit_queue(QueueIndices physical_type, InternalFence *fence,
 	register_time_interval_nolock("CPU", std::move(start_ts), std::move(end_ts), "submit");
 
 	if (result != VK_SUCCESS)
+	{
+		accumulated_queue_submit_failures.fetch_add(1, std::memory_order_relaxed);
 		LOGE("vkQueueSubmit2 failed (code: %d).\n", int(result));
+	}
 
 	if (result == VK_ERROR_DEVICE_LOST)
 		managers.breadcrumbs.notify_device_hung();
